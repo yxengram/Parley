@@ -174,6 +174,18 @@ public enum Compaction {
         return out
     }
 
+    /// The covered messages as the inputs of one or more summary requests, each with room for the
+    /// summary it carries, the one it writes, the instruction and a margin. From the second request on
+    /// the summary carried is the one just written, which can be as long as `summaryMaxTokens`.
+    public static func pieces(_ messages: [Message], previousSummary: String?, limitTokens: Int?) -> [[Message]] {
+        guard let limitTokens else { return [messages] }
+        let room = limitTokens - summaryMaxTokens - 1024 - ContextBudget.estimateTokens(instruction)
+        let previous = ContextBudget.estimateTokens(previousSummary ?? "")
+        let first = chunks(messages, budgetTokens: max(1024, room - previous))
+        guard first.count > 1 else { return first }
+        return chunks(messages, budgetTokens: max(1024, room - max(previous, summaryMaxTokens)))
+    }
+
     /// The covered messages in pieces that each fit `budgetTokens`, so a history too long for one
     /// request is folded into the summary a piece at a time. A message longer than the budget goes
     /// alone; the request's own size guard decides what happens to it.

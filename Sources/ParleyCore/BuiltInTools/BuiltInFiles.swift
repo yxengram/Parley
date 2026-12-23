@@ -120,7 +120,7 @@ struct BuiltInFiles {
         guard target.isRegular else { throw BuiltInRefusal("\(shown(relative)) is not a regular file.") }
 
         let (data, wasCut) = try readCapped(target.fd, relative: relative, cancel: cancel)
-        guard let text = Self.decoded(data, wasCut: wasCut) else { throw BuiltInRefusal("\(shown(relative)) is not a text file.") }
+        guard let text = AttachmentLoader.decode(data, wasCut: wasCut) else { throw BuiltInRefusal("\(shown(relative)) is not a text file.") }
         return try Self.page(of: text, startLine: startLine, maxCharacters: maxCharacters, wasCut: wasCut)
     }
 
@@ -141,14 +141,6 @@ struct BuiltInFiles {
         // Exactly at the cap: one more byte tells a whole file from a cut one.
         var next: UInt8 = 0
         return (data, Darwin.read(fd, &next, 1) == 1)
-    }
-
-    /// A character cut at the cap is not invalid text, so up to three bytes may go.
-    private static func decoded(_ data: Data, wasCut: Bool) -> String? {
-        for cut in 0...(wasCut ? 3 : 0) where data.count >= cut {
-            if let text = AttachmentLoader.decodeText(data.dropLast(cut)) { return text }
-        }
-        return nil
     }
 
     private static func page(of text: String, startLine: Int, maxCharacters: Int, wasCut: Bool) throws -> String {

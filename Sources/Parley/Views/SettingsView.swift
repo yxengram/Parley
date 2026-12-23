@@ -390,6 +390,7 @@ private struct ProvidersSettingsView: View {
     @Environment(AppState.self) private var appState
     @ViewState private var selectedID: UUID?
     @ViewState private var confirmDelete = false
+    @ViewState private var deleteError: String?
     @FocusState private var listFocused: Bool
 
     var body: some View {
@@ -438,6 +439,11 @@ private struct ProvidersSettingsView: View {
                 }
                 .buttonStyle(RoundIconButtonStyle(size: 26))
                 .padding(.top, 8)
+                if let deleteError {
+                    SettingsNotice(.danger, deleteError)
+                        .lineLimit(3)
+                        .padding(.top, 8)
+                }
             }
             .padding([.leading, .top, .bottom], 20)
             .frame(width: 220)
@@ -464,12 +470,13 @@ private struct ProvidersSettingsView: View {
 
     private func deleteSelected() {
         guard let id = selectedID else { return }
-        let settings = appState.settings
-        try? KeychainStore.deleteAPIKey(for: id)
-        settings.providers.removeAll { $0.id == id }
-        appState.modelsByProvider[id] = nil
-        if settings.defaultProviderID == id { settings.defaultProviderID = settings.providers.first?.id }
-        selectedID = settings.providers.first?.id
+        do {
+            try appState.deleteProvider(id)
+            selectedID = appState.settings.providers.first?.id
+            deleteError = nil
+        } catch {
+            deleteError = error.localizedDescription
+        }
     }
 }
 
@@ -501,15 +508,15 @@ struct ProviderEditor: View {
 
     @ViewBuilder
     private func form(index: Int) -> some View {
-        @Bindable var settings = appState.settings
+        let settings = appState.settings
         let provider = settings.providers[index]
         SettingsPage {
             SettingsSection(seed: 21) {
                 SettingsField("Name") {
-                    TextField("Name", text: $settings.providers[index].name)
+                    TextField("Name", text: Self.field(\.name, of: providerID, in: settings))
                 }
                 SettingsField("Base URL") {
-                    TextField("Base URL", text: baseURLBinding(index: index), prompt: Text(verbatim: "http://192.168.1.20:1234/v1").foregroundStyle(Hideout.inkSoft))
+                    TextField("Base URL", text: baseURLBinding, prompt: Text(verbatim: "http://192.168.1.20:1234/v1").foregroundStyle(Hideout.inkSoft))
                         .textContentType(.URL)
                         .focused($baseURLFocused)
                         .onSubmit { commitBaseURL() }
@@ -521,7 +528,7 @@ struct ProviderEditor: View {
                     SettingsNotice(.caution, warning, systemImage: "exclamationmark.triangle.fill", font: .callout)
                 }
                 SettingsField("Default model") {
-                    TextField("Default model", text: $settings.providers[index].defaultModel, prompt: Text("optional").foregroundStyle(Hideout.inkSoft))
+                    TextField("Default model", text: Self.field(\.defaultModel, of: providerID, in: settings), prompt: Text("optional").foregroundStyle(Hideout.inkSoft))
                 }
             } footer: {
                 Text("The base URL includes the version path; /chat/completions and /models are appended.")
@@ -633,11 +640,22 @@ struct ProviderEditor: View {
         return nil
     }
 
-    private func baseURLBinding(index: Int) -> Binding<String> {
+    /// A field of this provider, wherever it is in the list now. A text field can write once more as
+    /// it goes away, when a deletion has already moved another provider to its place, or none.
+    static func field(_ path: WritableKeyPath<Provider, String>, of id: UUID, in settings: AppSettings) -> Binding<String> {
         Binding(
-            get: { baseURLDraft ?? appState.settings.providers[index].baseURL },
-            set: { baseURLDraft = $0 }
+            get: { settings.providers.first { $0.id == id }?[keyPath: path] ?? "" },
+            set: { value in
+                guard let index = settings.providers.firstIndex(where: { $0.id == id }),
+                      settings.providers[index][keyPath: path] != value else { return }
+                settings.providers[index][keyPath: path] = value
+            }
         )
+    }
+
+    private var baseURLBinding: Binding<String> {
+        let stored = Self.field(\.baseURL, of: providerID, in: appState.settings)
+        return Binding(get: { baseURLDraft ?? stored.wrappedValue }, set: { baseURLDraft = $0 })
     }
 
     private func commitBaseURL() {

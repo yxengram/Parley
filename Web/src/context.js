@@ -247,6 +247,18 @@ const ParleyContext = (() => {
     return alternating(out);
   }
 
+  /** The covered messages as the inputs of one or more summary requests, each with room for the
+   *  summary it carries, the one it writes, the instruction and a margin. From the second request on
+   *  the summary carried is the one just written, which can be as long as SUMMARY_MAX_TOKENS. */
+  function pieces(messages, previousSummary, limitTokens) {
+    if (limitTokens === null || limitTokens === undefined) return [messages];
+    const room = limitTokens - SUMMARY_MAX_TOKENS - 1024 - estimateTokens(INSTRUCTION);
+    const previous = estimateTokens(previousSummary || '');
+    const first = chunks(messages, Math.max(1024, room - previous));
+    if (first.length <= 1) return first;
+    return chunks(messages, Math.max(1024, room - Math.max(previous, SUMMARY_MAX_TOKENS)));
+  }
+
   /** The covered messages in pieces that each fit `budget` tokens. A message longer than the
    *  budget goes alone. */
   function chunks(messages, budget) {
@@ -352,7 +364,7 @@ const ParleyContext = (() => {
     DEFAULT_THRESHOLD_PERCENT, THRESHOLD_MIN, THRESHOLD_MAX, SUMMARY_MAX_TOKENS, KEPT_SHARE,
     INSTRUCTION,
     estimateTokens, estimateMessage, usage, limit,
-    block, isDue, boundary, requestMessages, alternating, chunks,
+    block, isDue, boundary, requestMessages, alternating, chunks, pieces,
     compactionBoundary, effectiveHistory, systemText, truncate, forked,
     isBlank, trim, isoNow, isoDate, newID,
   };

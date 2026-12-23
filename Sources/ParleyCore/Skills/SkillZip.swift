@@ -98,7 +98,7 @@ enum SkillZip {
             // A Unix symbolic link: its "contents" are where it points. Never followed, never written.
             if madeBy >> 8 == 3, (external >> 16) & UInt32(S_IFMT) == UInt32(S_IFLNK) { continue }
 
-            let name = String(data: nameBytes, encoding: .utf8) ?? String(decoding: nameBytes, as: UTF8.self)
+            let name = Self.name(nameBytes)
             guard let path = try safePath(name) else { continue }
             let isDirectory = name.hasSuffix("/") || name.hasSuffix("\\")
             if path.isEmpty { continue }
@@ -107,6 +107,13 @@ enum SkillZip {
                                  compressedSize: compressed, size: size, localHeaderOffset: localOffset))
         }
         return entries
+    }
+
+    /// UTF-8, whatever the flag says (many tools forget it), else GB18030, which Windows writes in
+    /// Chinese. Decoded before the path is taken apart: the second byte of a character can be 0x5C.
+    private static func name(_ bytes: Data) -> String {
+        String(data: bytes, encoding: .utf8) ?? TextDecoding.guessedGB18030(bytes, wasCut: false)
+            ?? String(decoding: bytes, as: UTF8.self)
     }
 
     /// The name's parts, nil for an entry that is skipped, or an error for one that tries to leave.

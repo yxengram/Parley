@@ -205,7 +205,12 @@ const ParleyStore = (() => {
       async get(id) {
         const row = await backend.get(CONVERSATIONS, String(id).toUpperCase());
         if (!row) return null;
-        if (!row.encrypted) return { kind: 'plain', conversation: row.body };
+        if (!row.encrypted) {
+          // A file imported by an earlier version may have been stored without its settings.
+          const body = row.body;
+          if (body && (typeof body.settings !== 'object' || body.settings === null || Array.isArray(body.settings))) body.settings = {};
+          return { kind: 'plain', conversation: body };
+        }
         return { kind: 'encrypted', header: core(opts).parseFile(row.body), text: row.body };
       },
 

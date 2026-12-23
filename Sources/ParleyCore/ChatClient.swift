@@ -362,7 +362,10 @@ public final class ChatClient: @unchecked Sendable {
             for try await byte in bytes { collected.append(byte) }
             try Task.checkCancellation()
             let text = String(decoding: collected, as: UTF8.self)
-            let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            // By byte, like the stream below: "\r\n" is one Character, which "\n" does not match.
+            var splitter = SSELineSplitter()
+            var lines = collected.compactMap { splitter.feed($0) }
+            if let last = splitter.finish() { lines.append(last) }
             if lines.contains(where: { $0.hasPrefix("data:") }) {
                 // Actually SSE, just mislabeled.
                 var decoder = SSEDecoder()

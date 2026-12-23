@@ -8,7 +8,7 @@ struct AttachmentStrip: View {
     var alignment: HorizontalAlignment = .leading
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        WrappingRow(spacing: 8, isTrailing: alignment == .trailing) {
             ForEach(attachments) { a in
                 switch a.kind {
                 case .image: ImageThumbnail(attachment: a, size: 120)
@@ -17,6 +17,53 @@ struct AttachmentStrip: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
+    }
+}
+
+/// A row that goes on in the next line when it is full, as text does. Items sit on the bottom of
+/// their line. (An HStack of more pictures than fit made the whole message wider than the window.)
+private struct WrappingRow: SwiftUI.Layout {
+    let spacing: CGFloat
+    let isTrailing: Bool
+
+    private struct Line {
+        var items: [(index: Int, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func lines(_ subviews: Subviews, width: CGFloat) -> [Line] {
+        var lines: [Line] = []
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            if let last = lines.last, last.width + spacing + size.width <= width {
+                lines[lines.count - 1].width += spacing + size.width
+            } else {
+                lines.append(Line(width: size.width))
+            }
+            lines[lines.count - 1].items.append((index, size))
+            lines[lines.count - 1].height = max(lines[lines.count - 1].height, size.height)
+        }
+        return lines
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let lines = lines(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: lines.map(\.width).max() ?? 0,
+                      height: lines.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, lines.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        // The size above is rounded to pixels on its way back: half a point keeps the same lines.
+        for line in lines(subviews, width: bounds.width + 0.5) {
+            var x = isTrailing ? bounds.maxX - line.width : bounds.minX
+            for item in line.items {
+                subviews[item.index].place(at: CGPoint(x: x, y: y + line.height - item.size.height), proposal: .unspecified)
+                x += item.size.width + spacing
+            }
+            y += line.height + spacing
+        }
     }
 }
 

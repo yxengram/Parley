@@ -25,19 +25,8 @@ const ParleyMarkdown = (() => {
     return a === 0 && b === s.length ? s : s.slice(a, b);
   }
 
-  /** components(separatedBy: "\n") on Characters: a "\r\n" pair is one Character, never a split. */
-  function splitLines(text) {
-    const lines = [];
-    let start = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === 10 && !(i > 0 && text.charCodeAt(i - 1) === 13)) {
-        lines.push(text.slice(start, i));
-        start = i + 1;
-      }
-    }
-    lines.push(text.slice(start));
-    return lines;
-  }
+  /** The app's parser turns "\r\n" and "\r" into "\n" before it splits. */
+  const splitLines = text => text.split(/\r\n|\r|\n/);
 
   const BULLETS = ['•', '◦', '▪'];
   const TASKS = [['- [ ] ', '☐'], ['- [x] ', '☑'], ['- [X] ', '☑'], ['* [ ] ', '☐'], ['* [x] ', '☑']];
@@ -90,9 +79,11 @@ const ParleyMarkdown = (() => {
       const t = trim(line);
 
       // Fenced code. An unclosed fence runs to the end (an interrupted reply).
-      const fence = t.startsWith('```') ? '`' : t.startsWith('~~~') ? '~' : null;
+      let fence = t.startsWith('```') ? '`' : t.startsWith('~~~') ? '~' : null;
       let fenceLen = 0;
       if (fence) while (fenceLen < t.length && t[fenceLen] === fence) fenceLen++;
+      // "```code```" on one line is inline code (CommonMark: no backtick in this info string).
+      if (fence === '`' && t.includes('`', fenceLen)) fence = null;
       if (fence) {
         flushAll();
         const language = trim(t.slice(fenceLen));

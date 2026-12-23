@@ -30,9 +30,11 @@ struct ThinkingDisclosure: View {
 
     static func format(_ seconds: Double) -> String {
         if seconds < 1 { return String(localized: "less than a second") }
-        if seconds < 60 { return String(localized: "\(Int(seconds.rounded())) s") }
-        let m = Int(seconds) / 60
-        let s = Int(seconds) % 60
+        // Rounded first, so 59.6 is "1 min 0 s" and never "60 s".
+        let whole = Int(seconds.rounded())
+        if whole < 60 { return String(localized: "\(whole) s") }
+        let m = whole / 60
+        let s = whole % 60
         return String(localized: "\(m) min \(s) s")
     }
 

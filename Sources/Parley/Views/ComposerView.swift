@@ -535,6 +535,11 @@ struct ComposerTextView: NSViewRepresentable {
 
         scroll.documentView = tv
         context.coordinator.textView = tv
+        // A resized window or sidebar wraps the text at another width. The new height waits for the
+        // next turn of the run loop: this can be sent from the middle of SwiftUI's own layout.
+        tv.onWidthChange = { [weak coordinator = context.coordinator] in
+            DispatchQueue.main.async { coordinator?.recalcHeight() }
+        }
         DispatchQueue.main.async { context.coordinator.recalcHeight() }
         return scroll
     }
@@ -631,6 +636,13 @@ struct ComposerTextView: NSViewRepresentable {
 final class PastingTextView: NSTextView {
     var onPasteFiles: (([URL]) -> Void)?
     var onPasteImageData: ((Data) -> Void)?
+    var onWidthChange: (() -> Void)?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let old = frame.width
+        super.setFrameSize(newSize)
+        if abs(frame.width - old) > 0.5 { onWidthChange?() }
+    }
 
     /// Copy/cut write plain text with `.currentHostOnly`, so drafts never reach Universal Clipboard.
     override func copy(_ sender: Any?) {

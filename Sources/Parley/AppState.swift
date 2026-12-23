@@ -28,6 +28,8 @@ final class AppState {
     var isScanning = false
     /// Runs `replyFinished` whenever a reply ends. Tests that call it by hand turn this off.
     @ObservationIgnored var followsReplyEnd = true
+    /// How a file reaches the Trash. Tests replace it with one that fails.
+    @ObservationIgnored var trashItem: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     @ObservationIgnored private var libraryScanGeneration = 0
     /// Per-entry load errors (e.g. damaged file).
     var loadErrors: [UUID: String] = [:]
@@ -38,6 +40,13 @@ final class AppState {
     var modelLoadState: [UUID: ModelLoadState] = [:]
     /// The base URL each provider's model list was fetched from, so an edited URL refetches.
     @ObservationIgnored private var modelsFetchedFrom: [UUID: String] = [:]
+    /// The request each provider's list is waiting for.
+    @ObservationIgnored private var modelLoads: [UUID: ModelLoad] = [:]
+    private struct ModelLoad {
+        let id: UUID
+        let baseURL: String
+        let task: Task<Void, Never>
+    }
 
     enum ModelLoadState: Equatable {
         case idle, loading, loaded, failed(String)
@@ -593,6 +602,8 @@ final class AppState {
     func moveToTrash(_ entry: LibraryEntry) {
         let url = sessions[entry.id]?.fileURL ?? entry.url
         if let s = sessions[entry.id] {
+            // Written first: the file goes to the Trash as it is on screen, and is whole if it cannot.
+            s.flushSync(onlyIfChanged: true)
             s.close(saving: false)
             sessions[entry.id] = nil
         }
@@ -600,7 +611,7 @@ final class AppState {
         ConversationWriter.flush()
         do {
             if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                try trashItem(url)
             }
             settings.forgetConversationFile(url, hide: false)
             entries.removeAll { $0.id == entry.id }
@@ -629,42 +640,74 @@ final class AppState {
     // MARK: - Models
 
     /// Fetches the model list from this one provider (only its configured endpoint is contacted).
+    /// The request is not the caller's: a chat that closes while it runs must not turn the list
+    /// every other chat waits for into a "cancelled" error.
     func refreshModels(for provider: Provider) async {
         modelFetchError = nil
-        modelLoadState[provider.id] = .loading
         let baseURL = provider.baseURL
-        do {
-            let key = try KeychainStore.apiKey(for: provider.id)
-            let client = try ChatClient(baseURL: baseURL, apiKey: key)
-            let models = try await client.listModels()
-            modelsByProvider[provider.id] = models
-            modelsFetchedFrom[provider.id] = baseURL
-            modelLoadState[provider.id] = .loaded
-        } catch {
-            modelFetchError = error.localizedDescription
-            modelsFetchedFrom[provider.id] = baseURL
-            modelLoadState[provider.id] = .failed(error.localizedDescription)
+        // Another server's models are no list for this one.
+        if let from = modelsFetchedFrom[provider.id], from != baseURL { modelsByProvider[provider.id] = nil }
+        modelLoadState[provider.id] = .loading
+        let id = UUID()
+        let task = Task { [weak self] in
+            let result: Result<[String], Error>
+            do {
+                let client = try ChatClient(baseURL: baseURL, apiKey: try KeychainStore.apiKey(for: provider.id))
+                result = .success(try await client.listModels())
+            } catch {
+                result = .failure(error)
+            }
+            // A newer request (a refresh, or a new base URL) has taken over.
+            guard let self, self.modelLoads[provider.id]?.id == id else { return }
+            self.modelLoads[provider.id] = nil
+            self.modelsFetchedFrom[provider.id] = baseURL
+            switch result {
+            case .success(let models):
+                self.modelsByProvider[provider.id] = models
+                self.modelLoadState[provider.id] = .loaded
+            case .failure(let error):
+                self.modelFetchError = error.localizedDescription
+                self.modelLoadState[provider.id] = .failed(error.localizedDescription)
+            }
         }
+        modelLoads[provider.id] = ModelLoad(id: id, baseURL: baseURL, task: task)
+        await task.value
     }
 
-    /// Loads the model list once per provider and base URL; later calls reuse it.
+    /// Loads the model list once per provider and base URL; later calls reuse it, or wait for the
+    /// one that is running.
     func loadModelsIfNeeded(for provider: Provider) async {
+        if let running = modelLoads[provider.id], running.baseURL == provider.baseURL {
+            return await running.task.value
+        }
         switch modelLoadState[provider.id] {
-        case .loading:
-            return
         case .loaded, .failed:
             if modelsFetchedFrom[provider.id] == provider.baseURL { return }
-        case .idle, .none:
+        case .loading, .idle, .none:
             break
         }
         await refreshModels(for: provider)
     }
 
-    /// Records a list fetched elsewhere (Settings > Test Connection).
+    /// Records a list fetched elsewhere (Settings > Test Connection), unless the provider was
+    /// deleted or its address changed while the test ran.
     func storeModels(_ models: [String], for provider: Provider) {
+        guard settings.providers.contains(where: { $0.id == provider.id && $0.baseURL == provider.baseURL }) else { return }
+        modelLoads[provider.id] = nil
         modelsByProvider[provider.id] = models
         modelsFetchedFrom[provider.id] = provider.baseURL
         modelLoadState[provider.id] = .loaded
+    }
+
+    /// Removes a provider and its key. Throws, and changes nothing, when the Keychain keeps the key.
+    func deleteProvider(_ id: UUID) throws {
+        try KeychainStore.deleteAPIKey(for: id)
+        settings.providers.removeAll { $0.id == id }
+        modelLoads[id] = nil
+        modelsByProvider[id] = nil
+        modelsFetchedFrom[id] = nil
+        modelLoadState[id] = nil
+        if settings.defaultProviderID == id { settings.defaultProviderID = settings.providers.first?.id }
     }
 
     // MARK: - Context length
@@ -794,12 +837,12 @@ final class AppState {
     }
 
     private func store(_ info: ModelContextInfo, for key: ContextKey) {
-        var info = info
-        // A refusal of images (replyFinished) is not something a probe of Strata's shared port can see.
-        if info.acceptsImages == nil, contextInfo[key]?.acceptsImages == false { info.acceptsImages = false }
         if info == ModelContextInfo(model: info.model) {
             emptyProbeAt[key] = Date()
         } else {
+            var info = info
+            // A refusal of images (replyFinished) is not something a probe of Strata's shared port can see.
+            if info.acceptsImages == nil, contextInfo[key]?.acceptsImages == false { info.acceptsImages = false }
             emptyProbeAt[key] = nil
             contextInfo[key] = info
             if let instance = info.serverInstanceID {

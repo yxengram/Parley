@@ -1296,8 +1296,9 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
   const seconds = v => t('secondsShort', { n: v < 10 ? v.toFixed(2) : v.toFixed(1) });
   function thoughtFor(sec) {
     if (sec < 1) return t('lessThanSecond');
-    if (sec < 60) return t('secondsShort', { n: Math.round(sec) });
-    return t('minutesSeconds', { m: Math.floor(sec / 60), s: Math.floor(sec) % 60 });
+    const whole = Math.round(sec); // first, so 59.6 is "1 min 0 s" and never "60 s"
+    if (whole < 60) return t('secondsShort', { n: whole });
+    return t('minutesSeconds', { m: Math.floor(whole / 60), s: whole % 60 });
   }
   function middle(text, max) {
     const chars = Array.from(text);

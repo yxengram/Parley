@@ -148,6 +148,14 @@ struct MCPServerDraft: Equatable {
     var command = ""
     /// One per line.
     var arguments = ""
+    /// The stored arguments and the text they were shown as. One with a newline in it, or an empty
+    /// one, has no line of its own: unless the field is edited, Save keeps what was stored.
+    private var storedArguments = StoredArguments()
+
+    private struct StoredArguments: Equatable {
+        var list: [String] = []
+        var text = ""
+    }
     var workingDirectory = ""
     var url = ""
     var environment: [Pair] = []
@@ -168,6 +176,7 @@ struct MCPServerDraft: Equatable {
         kind = config.kind
         command = config.command
         arguments = secrets.args.joined(separator: "\n")
+        storedArguments = StoredArguments(list: secrets.args, text: arguments)
         workingDirectory = config.workingDirectory ?? ""
         url = secrets.url
         environment = config.envNames.map { Pair(name: $0, value: secrets.env[$0] ?? "") }
@@ -229,8 +238,9 @@ struct MCPServerDraft: Equatable {
             config.workingDirectory = nil
             config.envNames = []
         } else {
-            secrets.args = arguments.split(whereSeparator: \.isNewline).map(String.init)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            secrets.args = arguments == storedArguments.text ? storedArguments.list
+                : arguments.split(whereSeparator: \.isNewline).map(String.init)
+                    .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             secrets.env = Self.values(environment)
             config.command = command.trimmingCharacters(in: .whitespacesAndNewlines)
             let folder = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)

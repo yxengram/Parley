@@ -379,6 +379,16 @@ await test('store: a version 1 database is migrated, keeping its conversations (
   await s.put({ ...sampleConversation(), title: 'Edited' });
   eq((await s.list())[0].title, 'Edited');
 });
+await test('a conversation without settings gets empty ones, from a file and from an older row (NO-SETTINGS)', async () => {
+  for (const settings of [undefined, null, []]) {
+    const c = { ...sampleConversation(), settings };
+    const parsed = core.parseFile(JSON.stringify({ format: 'parley.conversation', version: 1, encrypted: false, conversation: c }));
+    eq(parsed.conversation.settings, {});
+    const s = store.memory();
+    await s.put({ ...c, settings });
+    eq((await s.get(c.id)).conversation.settings, {});
+  }
+});
 await test('store: plain over encrypted is refused inside the writing transaction (item 34)', async () => {
   for (const [name, make] of [['indexedDB', () => store.open(fakeIndexedDB(), { broadcast: null })], ['memory', async () => store.memory({ broadcast: null })]]) {
     const s = await make();

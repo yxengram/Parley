@@ -168,7 +168,7 @@ test('the page opts out of browser translation, which would send its text to a s
 // The string tables, pickLanguage and t(), run with a fixed language instead of the browser's.
 const i18n = () => piece('  const STRINGS = {', '  function browserLanguages() {');
 function run(source, names, lang = 'en') {
-  const context = vm.createContext({});
+  const context = vm.createContext({ TextDecoder });
   vm.runInContext(i18n() + `\nconst LANG = ${JSON.stringify(lang)}, LOCALE = ${JSON.stringify(lang)};\n`
     + piece('  const str = v =>', '  const dateOf') + '\nconst grouped = n => String(n);\n'
     + source + `\nthis.out = { ${names.join(', ')} };`, context);
@@ -580,6 +580,87 @@ test('a reload from another tab closes that conversation\'s settings and keeps t
   assert.equal(m.convDialog.closed, 1, 'another conversation\'s settings stay open');
   assert.ok(page.includes('if (entry.refocus) {') && page.includes('input.setSelectionRange(start, end)'), 'the rebuilt composer takes focus again');
   assert.ok(page.includes('entry.loaded && !entry.run && !entry.saveTimer) reloadEntry(entry)'), 'unsaved local changes are not dropped by a reload');
+});
+// ---- second full bug hunt (after 0.1.9)
+atest('a file that finishes loading after Send joins the draft on screen, never the message already sent (LATE-FILE)', async () => {
+  let arrive;
+  const m = load(`let attachmentFrom; const setLoader = f => { attachmentFrom = f; };
+    const isBusy = () => false, updateComposer = () => {};` + piece('  async function addDraftFiles(', '  // ---- edit and resend'), ['addDraftFiles', 'setLoader']);
+  m.setLoader(() => new Promise(r => { arrive = r; }));
+  const sent = [];
+  const entry = { conversation: {}, draft: { text: 'hi', attachments: sent } };
+  const loading = m.addDraftFiles(entry, [{ name: 'a.png' }]);
+  await new Promise(r => setTimeout(r, 0));
+  entry.draft = { text: '', attachments: [] }; // sendDraft hands the old array to the message
+  arrive({ id: 'late' });
+  await loading;
+  assert.equal(sent.length, 0, 'the sent message is as it was sent');
+  assert.deepEqual(same(entry.draft.attachments), [{ id: 'late' }]);
+  // Locked meanwhile: the file goes nowhere.
+  const second = m.addDraftFiles(entry, [{ name: 'b.png' }]);
+  await new Promise(r => setTimeout(r, 0));
+  entry.conversation = null; entry.draft = { text: '', attachments: [] };
+  arrive({ id: 'later' });
+  await second;
+  assert.equal(entry.draft.attachments.length, 0);
+});
+atest('Lock keeps a conversation open while its latest changes cannot be stored (LOCK-UNSAVED)', async () => {
+  const m = load(`const syncRow = () => {}, reloadEntry = () => {}, renderList = () => {}, announce = () => {};`
+    + piece('  function saveNow(entry) {', '  function touch(entry)') + piece('  async function lockEntry(entry) {', '  /** Drops everything decrypted'), ['lockEntry', 'saveNow']);
+  const make = () => ({ id: 'L', encrypted: true, keyInfo: { k: 1 }, saving: Promise.resolve(), run: null, conversation: { id: 'L' }, draft: {}, revision: 1, savedRevision: 0 });
+  let fails = false;
+  m.setup({ store: { put: async () => { if (fails) throw new Error('quota'); }, list: async () => [] } });
+  const entry = make();
+  await m.saveNow(entry);
+  entry.revision = 2;
+  fails = true;
+  await m.lockEntry(entry);
+  assert.ok(entry.conversation && entry.keyInfo, 'still open: the change exists nowhere else');
+  assert.ok(m.toasts.includes(STRINGS.en.notLocked));
+  // Nothing new since the last save: a broken store does not stop Lock.
+  entry.revision = 1;
+  await m.lockEntry(entry);
+  assert.equal(entry.conversation, null);
+  assert.equal(entry.keyInfo, null);
+  const good = make();
+  fails = false;
+  await m.lockEntry(good);
+  assert.equal(good.conversation, null);
+});
+test('Enter that confirms a candidate in Safari (isComposing false, keyCode 229) submits nothing (IME-229)', () => {
+  const { composing } = run(piece('  const composing = ', '  function middle('), ['composing']);
+  assert.equal(composing({ isComposing: false, keyCode: 229 }), true);
+  assert.equal(composing({ isComposing: true, keyCode: 13 }), true);
+  assert.equal(composing({ isComposing: false, keyCode: 13 }), false);
+  assert.equal((page.match(/\.isComposing/g) || []).length, 1, 'every key handler asks composing()');
+});
+test('a text sample cut inside a character is still text; UTF-16 with a mark is text; binary is not (DECODE)', () => {
+  const { decodeText } = run(piece('  function decodeText(', '  const canvasBlob'), ['decodeText']);
+  const utf8 = new TextEncoder().encode('x' + '中'.repeat(3000));
+  assert.ok(decodeText(utf8.subarray(0, 4096), true).startsWith('x中中'));
+  assert.ok(decodeText(utf8).startsWith('x中中'));
+  assert.equal(decodeText(new Uint8Array([0xff, 0xfe, 0x2d, 0x4e, 0x61, 0])), '中a');
+  assert.equal(decodeText(new Uint8Array([0xfe, 0xff, 0x4e, 0x2d, 0, 0x61])), '中a');
+  assert.equal(decodeText(new Uint8Array([0xd6, 0xd0, 0xce, 0xc4])), '中文', 'GBK');
+  assert.equal(decodeText(new Uint8Array([0x89, 0x50, 0x01, 0x02, 0xd6, 0xd0])), null, 'control characters: not text');
+  const late = new Uint8Array(9000).fill(0x61); late[8999] = 0;
+  assert.equal(decodeText(late), null, 'a NUL anywhere, as in the app');
+});
+test('a model list that arrives after Settings was saved still updates the chat (MODELS-RELOADED)', () => {
+  const m = load(`const updated = []; const updateModelField = e => updated.push(e.id), updateStrip = () => {}, ctxDialogUpdate = () => {};
+    let current; const setProvider = p => { current = p; };` + piece('  function refreshModelUI(', '  // ===========================================================================================\n  // The composer.').replace(/providerFor\(/g, 'pick(')
+    + '\nfunction pick() { return current; }', ['refreshModelUI', 'updated', 'setProvider']);
+  m.setup({ entries: [{ id: 'A', view: {}, conversation: { settings: {} } }] });
+  m.setProvider({ id: 'P', name: 'renamed' });
+  m.refreshModelUI({ id: 'P', name: 'before' });
+  assert.deepEqual(same(m.updated), ['A']);
+  m.refreshModelUI({ id: 'Q' });
+  assert.equal(m.updated.length, 1);
+});
+test('durations round once, before they are split into minutes (DURATION)', () => {
+  const { thoughtFor } = run(piece('  function thoughtFor(', '  const composing = '), ['thoughtFor']);
+  assert.equal(thoughtFor(59.4), thoughtFor(59));
+  assert.equal(thoughtFor(59.6), thoughtFor(60));
 });
 atest('a tab streaming into a conversation another tab encrypted stops saving, says so once, and reopens it locked (ENCRYPTED-ELSEWHERE)', async () => {
   const m = load(`const syncRow = () => {}; const reloadEntry = e => { e.reloaded = true; };` + piece('  async function writeEntry(', '  function touch(entry)'), ['writeEntry']);

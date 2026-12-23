@@ -25,9 +25,13 @@
 {"input":"-\n- \n*bold*\n+","blocks":[{"type":"paragraph","text":"-"},{"type":"list","items":[{"indent":0,"marker":"•","text":""}]},{"type":"paragraph","text":"*bold*\n+"}]},
 {"input":"| a | b |\n|---|---|\n| 1 | 2 |","blocks":[{"type":"paragraph","text":"| a | b |\n|---|---|\n| 1 | 2 |"}]},
 {"input":"    indented para\nnext","blocks":[{"type":"paragraph","text":"    indented para\nnext"}]},
-{"input":"a\r\nb\r\n\r\nc","blocks":[{"type":"paragraph","text":"a\r\nb\r\n\r\nc"}]},
+{"input":"a\r\nb\r\n\r\nc","blocks":[{"type":"paragraph","text":"a\nb"},{"type":"paragraph","text":"c"}]},
 {"input":"text\n```\ncode","blocks":[{"type":"paragraph","text":"text"},{"type":"code","language":"","code":"code"}]},
 {"input":"　# fullwidth-space heading\n - nbsp list","blocks":[{"type":"heading","level":1,"text":"fullwidth-space heading"},{"type":"paragraph","text":" - nbsp list"}]},
 {"input":"Para line\n  indented para line","blocks":[{"type":"paragraph","text":"Para line\n  indented para line"}]},
-{"input":"![img](x.png)\n<div>html</div>","blocks":[{"type":"paragraph","text":"![img](x.png)\n<div>html</div>"}]}
+{"input":"![img](x.png)\n<div>html</div>","blocks":[{"type":"paragraph","text":"![img](x.png)\n<div>html</div>"}]},
+{"input":"```print(1)```\n\nAfter","blocks":[{"type":"paragraph","text":"```print(1)```"},{"type":"paragraph","text":"After"}]},
+{"input":"~~~a`b\nx\n~~~","blocks":[{"type":"code","language":"a`b","code":"x"}]},
+{"input":"# T\r\n- one\r\n- two\r\n\r\n```sh\r\nls\r\n```\r\nend","blocks":[{"type":"heading","level":1,"text":"T"},{"type":"list","items":[{"indent":0,"marker":"•","text":"one"},{"indent":0,"marker":"•","text":"two"}]},{"type":"code","language":"sh","code":"ls"},{"type":"paragraph","text":"end"}]},
+{"input":"a\rb\r\rc","blocks":[{"type":"paragraph","text":"a\nb"},{"type":"paragraph","text":"c"}]}
 ]

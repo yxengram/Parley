@@ -53,6 +53,25 @@ comp.requestMessages.forEach((r, i) => test('requestMessages ' + i, () => {
   const out = C.requestMessages(r.previousSummary, r.messages).map(m => ({ role: m.role, content: m.content, attachments: m.attachments.length }));
   eq(out, r.result);
 }));
+test('pieces: every summary request has room for the summary it carries and the one it writes', () => {
+  const messages = [];
+  for (let i = 0; i < 30; i++) {
+    messages.push({ id: 'u' + i, role: 'user', content: 'word '.repeat(400), attachments: [] });
+    messages.push({ id: 'a' + i, role: 'assistant', content: 'texts '.repeat(400), attachments: [] });
+  }
+  for (const limit of [8192, 16384]) {
+    const pieces = C.pieces(messages, null, limit);
+    assert.ok(pieces.length > 1);
+    eq(pieces.flat().map(m => m.id), messages.map(m => m.id));
+    const summary = 'abcd'.repeat(C.SUMMARY_MAX_TOKENS);
+    pieces.forEach((piece, i) => {
+      const input = C.requestMessages(i ? summary : null, piece).reduce((n, m) => n + C.estimateMessage(m), 0);
+      assert.ok(input + C.SUMMARY_MAX_TOKENS <= limit, `piece ${i} of ${limit}: ${input}`);
+    });
+  }
+  assert.equal(C.pieces(messages.slice(0, 2), null, 32768).length, 1);
+  assert.equal(C.pieces(messages, null, null).length, 1);
+});
 test('chunks', () => eq(C.chunks(comp.chunks.messages, comp.chunks.budgetTokens).map(c => c.map(m => m.id)), comp.chunks.result));
 comp.effective.forEach(e => test('effective through ' + e.truncatedThrough, () => {
   const c = C.truncate(comp.conversation, e.truncatedThrough);

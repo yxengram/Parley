@@ -555,6 +555,7 @@ const ParleyCore = (() => {
         throw new ReaderError('corrupt', 'invalid conversation data');
       }
     }
+    if (!isObject(c.settings)) c.settings = {}; // everything after this reads its fields
     return c;
   }
 
@@ -745,19 +746,8 @@ const ParleyMarkdown = (() => {
     return a === 0 && b === s.length ? s : s.slice(a, b);
   }
 
-  /** components(separatedBy: "\n") on Characters: a "\r\n" pair is one Character, never a split. */
-  function splitLines(text) {
-    const lines = [];
-    let start = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === 10 && !(i > 0 && text.charCodeAt(i - 1) === 13)) {
-        lines.push(text.slice(start, i));
-        start = i + 1;
-      }
-    }
-    lines.push(text.slice(start));
-    return lines;
-  }
+  /** The app's parser turns "\r\n" and "\r" into "\n" before it splits. */
+  const splitLines = text => text.split(/\r\n|\r|\n/);
 
   const BULLETS = ['•', '◦', '▪'];
   const TASKS = [['- [ ] ', '☐'], ['- [x] ', '☑'], ['- [X] ', '☑'], ['* [ ] ', '☐'], ['* [x] ', '☑']];
@@ -810,9 +800,11 @@ const ParleyMarkdown = (() => {
       const t = trim(line);
 
       // Fenced code. An unclosed fence runs to the end (an interrupted reply).
-      const fence = t.startsWith('```') ? '`' : t.startsWith('~~~') ? '~' : null;
+      let fence = t.startsWith('```') ? '`' : t.startsWith('~~~') ? '~' : null;
       let fenceLen = 0;
       if (fence) while (fenceLen < t.length && t[fenceLen] === fence) fenceLen++;
+      // "```code```" on one line is inline code (CommonMark: no backtick in this info string).
+      if (fence === '`' && t.includes('`', fenceLen)) fence = null;
       if (fence) {
         flushAll();
         const language = trim(t.slice(fenceLen));
@@ -2667,8 +2659,9 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyMarkdown = ParleyMarkdow
   const seconds = v => t('secondsShort', { n: v < 10 ? v.toFixed(2) : v.toFixed(1) });
   function thoughtFor(sec) {
     if (sec < 1) return t('lessThanSecond');
-    if (sec < 60) return t('secondsShort', { n: Math.round(sec) });
-    return t('minutesSeconds', { m: Math.floor(sec / 60), s: Math.floor(sec) % 60 });
+    const whole = Math.round(sec); // first, so 59.6 is "1 min 0 s" and never "60 s"
+    if (whole < 60) return t('secondsShort', { n: whole });
+    return t('minutesSeconds', { m: Math.floor(whole / 60), s: whole % 60 });
   }
   function middle(text, max) {
     const chars = Array.from(text);

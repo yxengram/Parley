@@ -30,7 +30,7 @@ public struct ContextUsage: Sendable, Hashable {
     public var isEstimated: Bool
 
     public init(tokens: Int, isEstimated: Bool) {
-        self.tokens = tokens
+        self.tokens = ContextBudget.sane(tokens)  // so that sums of two never overflow
         self.isEstimated = isEstimated
     }
 
@@ -50,12 +50,16 @@ public enum ContextBudget {
     /// Precedence: what the server uses now > the user's own value > the value an overflow error
     /// named > the model's maximum.
     public static func limit(info: ModelContextInfo?, manual: Int?, learned: Int? = nil) -> ContextLimit? {
-        if let n = info?.loadedContextLength, n > 0 { return ContextLimit(tokens: n, source: .server) }
-        if let n = manual, n > 0 { return ContextLimit(tokens: n, source: .manual) }
-        if let n = learned, n > 0 { return ContextLimit(tokens: n, source: .learned) }
-        if let n = info?.maxContextLength, n > 0 { return ContextLimit(tokens: n, source: .serverMaximum) }
+        if let n = info?.loadedContextLength, n > 0 { return ContextLimit(tokens: sane(n), source: .server) }
+        if let n = manual, n > 0 { return ContextLimit(tokens: sane(n), source: .manual) }
+        if let n = learned, n > 0 { return ContextLimit(tokens: sane(n), source: .learned) }
+        if let n = info?.maxContextLength, n > 0 { return ContextLimit(tokens: sane(n), source: .serverMaximum) }
         return nil
     }
+
+    /// A server, or a conversation file, can say any number. Far more than any model holds, and
+    /// small enough that nothing added up or multiplied here can overflow, which would trap.
+    static func sane(_ tokens: Int) -> Int { min(max(tokens, 0), 1 << 40) }
 
     /// Rough token count: CJK characters ≈ 1 token each, everything else ≈ 4 characters per token.
     public static func estimateTokens(_ text: String) -> Int {
@@ -151,7 +155,7 @@ public enum ContextBudget {
         if let i = messages[firstAnchor...].lastIndex(where: { hasAnchor($0, inFlightID: inFlightID) }) {
             let message = messages[i]
             anchored = true
-            anchorDefinitions = message.toolDefinitionTokens ?? 0
+            anchorDefinitions = sane(message.toolDefinitionTokens ?? 0)
             start = messages.index(after: i)
             if message.id != inFlightID, let counted = counted(message) {
                 tokens = counted
@@ -182,7 +186,7 @@ public enum ContextBudget {
             estimated = true
         }
         if liveCompletionTokens > 0 {
-            tokens += liveCompletionTokens
+            tokens += sane(liveCompletionTokens)
             estimated = estimated || liveIsEstimated
         }
         let definitions = anchored ? max(0, toolDefinitionTokens - anchorDefinitions) : toolDefinitionTokens
@@ -223,8 +227,8 @@ public enum ContextBudget {
 
     private static func countedTotal(_ usage: TokenUsage?) -> Int? {
         guard let usage else { return nil }
-        if let prompt = usage.promptTokens { return prompt + (usage.completionTokens ?? 0) }
-        return usage.totalTokens
+        if let prompt = usage.promptTokens { return sane(prompt) + sane(usage.completionTokens ?? 0) }
+        return usage.totalTokens.map(sane)
     }
 
     /// The reply's thinking tokens, which the next request leaves out: the server's count, else
@@ -240,7 +244,7 @@ public enum ContextBudget {
     }
 
     private static func reasoningTokens(usage: TokenUsage, reasoning: String?) -> Int {
-        if let reported = usage.reasoningTokens { return reported }
+        if let reported = usage.reasoningTokens { return sane(reported) }
         guard let reasoning, !reasoning.isEmpty else { return 0 }
         let estimate = estimateTokens(reasoning)
         if let completion = usage.completionTokens { return min(estimate, completion) }
@@ -252,7 +256,7 @@ public enum ContextBudget {
     /// an overflow error. Never below 2,000, or a nearly full context would get nothing useful.
     public static func toolResultBudget(configured: Int, limit: ContextLimit?, used: Int) -> Int {
         guard let limit else { return configured }
-        return min(configured, max(2_000, (limit.tokens - used) * 2))
+        return min(configured, max(2_000, (sane(limit.tokens) - used) * 2))
     }
 
     /// `toolResultBudget` counts characters at about 4 per token, which CJK text overruns (1 token
@@ -260,7 +264,7 @@ public enum ContextBudget {
     /// same estimate the rest of the budget uses. Never below 500 tokens, like the 2,000-character floor.
     public static func fitToolResult(_ result: ToolCallResult, limit: ContextLimit?, used: Int) -> ToolCallResult {
         guard let limit else { return result }
-        let allowed = max(500, (limit.tokens - used) / 2)
+        let allowed = max(500, (sane(limit.tokens) - used) / 2)
         guard estimateTokens(result.text) > allowed else { return result }
         var kept = ""
         var tokens = 0

@@ -159,7 +159,9 @@ public enum AttachmentLoader {
         decode(data, wasCut: true) != nil
     }
 
-    private static func decode(_ data: Data, wasCut: Bool) -> String? {
+    /// `wasCut`: the data stops at a size cap, perhaps inside a character. Each encoding is tried with
+    /// that in mind before the next one: GB18030 takes most UTF-8 text that fails only at its end.
+    static func decode(_ data: Data, wasCut: Bool) -> String? {
         if let (encoding, length) = TextDecoding.byteOrderMark(data) {
             guard let text = TextDecoding.strict(data.dropFirst(length), encoding, wasCut: wasCut), !text.contains("\0") else { return nil }
             return text

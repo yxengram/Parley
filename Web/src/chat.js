@@ -915,6 +915,9 @@ const ParleyChat = (() => {
           chunks.push(value);
           total += value.length;
         }
+      } catch (e) {
+        // The connection dropped inside the error's body: the status and what was read still say more.
+        if (e && e.name === 'AbortError') throw e;
       } finally {
         try { await reader.cancel(); } catch (e) { /* already closed */ }
       }
@@ -981,8 +984,9 @@ const ParleyChat = (() => {
 
   const authHeaders = (apiKey) => {
     const key = apiKey == null ? '' : trim(String(apiKey));
-    // fetch throws a TypeError for a header value above U+00FF (a pasted curly quote); that is not a network failure.
-    if (/[^\u0000-\u00ff]/.test(key)) throw new ChatError('api', 'The API key contains characters that cannot be sent in an HTTP header.');
+    // fetch throws a TypeError for a header value above U+00FF (a pasted curly quote) or with a control
+    // character (a line break inside a pasted key); that is not a network failure.
+    if (/[^\t\u0020-\u007e\u0080-\u00ff]/.test(key)) throw new ChatError('api', 'The API key contains characters that cannot be sent in an HTTP header.');
     return key === '' ? {} : { Authorization: `Bearer ${key}` };
   };
 
@@ -1208,7 +1212,7 @@ const ParleyChat = (() => {
       }
       let text;
       try {
-        text = new TextDecoder('utf-8').decode(new Uint8Array(await response.arrayBuffer()).subarray(0, 64 * 1024 * 16));
+        text = new TextDecoder('utf-8').decode(await response.arrayBuffer());
       } catch (e) {
         if (isAbort(e, signal)) throw abortError();
         throw apiError(interruptionMessage('The network connection was lost.', false));

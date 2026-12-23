@@ -283,6 +283,32 @@ const sseResponse = (chunks, status = 200) => {
   }), { status, headers: { 'content-type': 'text/event-stream' } });
 };
 const stubChat = (chunks, extra = {}) => ({ baseURL: 'http://x/v1', messages: [user('Q')], options: { model: 'm' }, fetchImpl: async () => sseResponse(chunks), ...extra });
+
+// ---- second full bug hunt (after 0.1.9)
+pending.push(test('a connection lost inside an error body keeps the status and what was read', async () => {
+  const body = new ReadableStream({
+    pull(c) {
+      if (this.sent) { c.error(new TypeError('network error')); return; }
+      this.sent = true;
+      c.enqueue(new TextEncoder().encode('{"error":{"message":"model is loading"}}'));
+    },
+  });
+  const fetchImpl = async () => new Response(body, { status: 503, headers: { 'content-type': 'application/json' } });
+  const e = await collect(stubChat([], { fetchImpl })).catch((x) => x);
+  assert.match(String(e.message), /503/);
+  assert.match(String(e.message), /model is loading/);
+}));
+pending.push(test('an API key with a line break inside is refused by name, not as a network failure', async () => {
+  const fetchImpl = async () => sseResponse([content('x')]);
+  for (const apiKey of ['sk-a\nb', 'sk-a\u0000b', 'sk-a\u007fb']) {
+    await assert.rejects(C.listModels({ baseURL: 'http://x/v1', apiKey, fetchImpl }), (e) => e.kind === 'api' && /API key/.test(e.message));
+  }
+}));
+pending.push(test('a model list over 1 MB is read whole', async () => {
+  const data = Array.from({ length: 6000 }, (_, i) => ({ id: `model-${i}`, description: 'd'.repeat(300) }));
+  const list = await C.listModels({ baseURL: 'http://x/v1', fetchImpl: async () => new Response(JSON.stringify({ data }), { status: 200 }) });
+  assert.equal(list.length, 6000);
+}));
 const content = (t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`;
 const stop = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n';
 const errorPayload = 'data: {"error":{"message":"boom"}}\n\n';

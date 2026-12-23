@@ -274,15 +274,25 @@ final class MCPClient: @unchecked Sendable {
 
     /// Every page. An empty string is a valid cursor: only an absent one ends the list.
     func listTools() async throws -> MCPToolList {
-        lock.withLock { toolsChanged = false }
+        // Cleared first, so a change announced while the pages are read still counts.
+        let wasStale = lock.withLock {
+            defer { toolsChanged = false }
+            return toolsChanged
+        }
         guard hasTools else { return MCPToolList(tools: [], hidden: [], ttl: nil) }
-        return try await withSession {
-            do {
-                return try await listAllPages()
-            } catch MCPError.streamEnded {
-                // Nothing a list does can repeat a side effect.
-                return try await listAllPages()
+        do {
+            return try await withSession {
+                do {
+                    return try await listAllPages()
+                } catch MCPError.streamEnded {
+                    // Nothing a list does can repeat a side effect.
+                    return try await listAllPages()
+                }
             }
+        } catch {
+            // No new list: the one the caller holds is as old as it was.
+            if wasStale { lock.withLock { toolsChanged = true } }
+            throw error
         }
     }
 

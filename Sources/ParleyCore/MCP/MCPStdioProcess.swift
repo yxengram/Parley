@@ -135,6 +135,13 @@ public final class MCPLogBuffer: @unchecked Sendable {
         }
     }
 
+    /// The pipe ended: what came after the last newline is a line too (a crash message often is).
+    func endOfInput() {
+        lock.lock(); defer { lock.unlock() }
+        if !partial.isEmpty { store(partial) }
+        partial = Data()
+    }
+
     public func append(line: String) {
         lock.lock(); defer { lock.unlock() }
         store(Data(line.utf8))
@@ -283,6 +290,7 @@ final class MCPStdioProcess: @unchecked Sendable {
             if count <= 0 { break }
             log.append(Data(chunk[0..<count]))
         }
+        log.endOfInput()
         close(fd)
     }
 

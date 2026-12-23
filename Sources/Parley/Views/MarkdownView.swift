@@ -187,7 +187,9 @@ enum MarkdownParser {
             }
         }
 
-        let lines = text.components(separatedBy: "\n")
+        // "\r\n" is one Character, which a split at "\n" would leave alone.
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
         var i = 0
         while i < lines.count {
             let line = lines[i]
@@ -267,7 +269,10 @@ enum MarkdownParser {
         // The whole opening run, so a longer fence is only closed by a run at least as long.
         guard let first = trimmed.first, first == "`" || first == "~" else { return nil }
         let run = trimmed.prefix { $0 == first }
-        return run.count >= 3 ? String(run) : nil
+        guard run.count >= 3 else { return nil }
+        // "```code```" on one line is inline code (CommonMark: no backtick in this info string).
+        if first == "`", trimmed.dropFirst(run.count).contains("`") { return nil }
+        return String(run)
     }
 
     private static func heading(_ trimmed: String) -> (Int, String)? {

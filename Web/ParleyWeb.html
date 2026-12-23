@@ -665,6 +665,7 @@ const ParleyCore = (() => {
         throw new ReaderError('corrupt', 'invalid conversation data');
       }
     }
+    if (!isObject(c.settings)) c.settings = {}; // everything after this reads its fields
     return c;
   }
 
@@ -855,19 +856,8 @@ const ParleyMarkdown = (() => {
     return a === 0 && b === s.length ? s : s.slice(a, b);
   }
 
-  /** components(separatedBy: "\n") on Characters: a "\r\n" pair is one Character, never a split. */
-  function splitLines(text) {
-    const lines = [];
-    let start = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === 10 && !(i > 0 && text.charCodeAt(i - 1) === 13)) {
-        lines.push(text.slice(start, i));
-        start = i + 1;
-      }
-    }
-    lines.push(text.slice(start));
-    return lines;
-  }
+  /** The app's parser turns "\r\n" and "\r" into "\n" before it splits. */
+  const splitLines = text => text.split(/\r\n|\r|\n/);
 
   const BULLETS = ['•', '◦', '▪'];
   const TASKS = [['- [ ] ', '☐'], ['- [x] ', '☑'], ['- [X] ', '☑'], ['* [ ] ', '☐'], ['* [x] ', '☑']];
@@ -920,9 +910,11 @@ const ParleyMarkdown = (() => {
       const t = trim(line);
 
       // Fenced code. An unclosed fence runs to the end (an interrupted reply).
-      const fence = t.startsWith('```') ? '`' : t.startsWith('~~~') ? '~' : null;
+      let fence = t.startsWith('```') ? '`' : t.startsWith('~~~') ? '~' : null;
       let fenceLen = 0;
       if (fence) while (fenceLen < t.length && t[fenceLen] === fence) fenceLen++;
+      // "```code```" on one line is inline code (CommonMark: no backtick in this info string).
+      if (fence === '`' && t.includes('`', fenceLen)) fence = null;
       if (fence) {
         flushAll();
         const language = trim(t.slice(fenceLen));
@@ -2852,6 +2844,9 @@ const ParleyChat = (() => {
           chunks.push(value);
           total += value.length;
         }
+      } catch (e) {
+        // The connection dropped inside the error's body: the status and what was read still say more.
+        if (e && e.name === 'AbortError') throw e;
       } finally {
         try { await reader.cancel(); } catch (e) { /* already closed */ }
       }
@@ -2918,8 +2913,9 @@ const ParleyChat = (() => {
 
   const authHeaders = (apiKey) => {
     const key = apiKey == null ? '' : trim(String(apiKey));
-    // fetch throws a TypeError for a header value above U+00FF (a pasted curly quote); that is not a network failure.
-    if (/[^\u0000-\u00ff]/.test(key)) throw new ChatError('api', 'The API key contains characters that cannot be sent in an HTTP header.');
+    // fetch throws a TypeError for a header value above U+00FF (a pasted curly quote) or with a control
+    // character (a line break inside a pasted key); that is not a network failure.
+    if (/[^\t\u0020-\u007e\u0080-\u00ff]/.test(key)) throw new ChatError('api', 'The API key contains characters that cannot be sent in an HTTP header.');
     return key === '' ? {} : { Authorization: `Bearer ${key}` };
   };
 
@@ -3145,7 +3141,7 @@ const ParleyChat = (() => {
       }
       let text;
       try {
-        text = new TextDecoder('utf-8').decode(new Uint8Array(await response.arrayBuffer()).subarray(0, 64 * 1024 * 16));
+        text = new TextDecoder('utf-8').decode(await response.arrayBuffer());
       } catch (e) {
         if (isAbort(e, signal)) throw abortError();
         throw apiError(interruptionMessage('The network connection was lost.', false));
@@ -3456,6 +3452,18 @@ const ParleyContext = (() => {
     return alternating(out);
   }
 
+  /** The covered messages as the inputs of one or more summary requests, each with room for the
+   *  summary it carries, the one it writes, the instruction and a margin. From the second request on
+   *  the summary carried is the one just written, which can be as long as SUMMARY_MAX_TOKENS. */
+  function pieces(messages, previousSummary, limitTokens) {
+    if (limitTokens === null || limitTokens === undefined) return [messages];
+    const room = limitTokens - SUMMARY_MAX_TOKENS - 1024 - estimateTokens(INSTRUCTION);
+    const previous = estimateTokens(previousSummary || '');
+    const first = chunks(messages, Math.max(1024, room - previous));
+    if (first.length <= 1) return first;
+    return chunks(messages, Math.max(1024, room - Math.max(previous, SUMMARY_MAX_TOKENS)));
+  }
+
   /** The covered messages in pieces that each fit `budget` tokens. A message longer than the
    *  budget goes alone. */
   function chunks(messages, budget) {
@@ -3561,7 +3569,7 @@ const ParleyContext = (() => {
     DEFAULT_THRESHOLD_PERCENT, THRESHOLD_MIN, THRESHOLD_MAX, SUMMARY_MAX_TOKENS, KEPT_SHARE,
     INSTRUCTION,
     estimateTokens, estimateMessage, usage, limit,
-    block, isDue, boundary, requestMessages, alternating, chunks,
+    block, isDue, boundary, requestMessages, alternating, chunks, pieces,
     compactionBoundary, effectiveHistory, systemText, truncate, forked,
     isBlank, trim, isoNow, isoDate, newID,
   };
@@ -3774,7 +3782,12 @@ const ParleyStore = (() => {
       async get(id) {
         const row = await backend.get(CONVERSATIONS, String(id).toUpperCase());
         if (!row) return null;
-        if (!row.encrypted) return { kind: 'plain', conversation: row.body };
+        if (!row.encrypted) {
+          // A file imported by an earlier version may have been stored without its settings.
+          const body = row.body;
+          if (body && (typeof body.settings !== 'object' || body.settings === null || Array.isArray(body.settings))) body.settings = {};
+          return { kind: 'plain', conversation: body };
+        }
         return { kind: 'encrypted', header: core(opts).parseFile(row.body), text: row.body };
       },
 
@@ -4130,6 +4143,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
       loading: 'Loading',
       bannerNoStorage: 'This browser is not letting the page store anything, so nothing is kept: conversations disappear when you close or reload the tab. Use Export in a conversation\'s … menu to keep your work, and Import to bring it back.',
       storageError: 'Could not use this browser\'s storage',
+      notLocked: 'Not locked: the latest changes could not be saved',
       storageMemory: 'Storage: nothing is kept, because this browser does not allow it. Export conversations to keep them.',
       storagePersistent: 'Storage: conversations are kept in this browser, and the browser agreed not to clear them on its own.',
       storageBestEffort: 'Storage: conversations are kept in this browser. The browser may clear them if it runs short of space or you clear site data; export what you want to keep.',
@@ -4486,6 +4500,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
       loading: '正在载入',
       bannerNoStorage: '此浏览器不允许本页保存任何内容，因此不会保留任何东西：关闭或刷新标签页后，对话会消失。请用对话行“…”菜单中的“导出”保存你的工作，之后可以用“导入”恢复。',
       storageError: '无法使用此浏览器的存储',
+      notLocked: '未锁定：最新的更改无法保存',
       storageMemory: '存储：不会保留任何内容，因为此浏览器不允许。请导出对话以保留它们。',
       storagePersistent: '存储：对话保存在此浏览器中，浏览器也已同意不会自行清除它们。',
       storageBestEffort: '存储：对话保存在此浏览器中。如果空间不足，或你清除了网站数据，浏览器可能会把它们清除；请导出想要保留的内容。',
@@ -5061,9 +5076,13 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
   const seconds = v => t('secondsShort', { n: v < 10 ? v.toFixed(2) : v.toFixed(1) });
   function thoughtFor(sec) {
     if (sec < 1) return t('lessThanSecond');
-    if (sec < 60) return t('secondsShort', { n: Math.round(sec) });
-    return t('minutesSeconds', { m: Math.floor(sec / 60), s: Math.floor(sec) % 60 });
+    const whole = Math.round(sec); // first, so 59.6 is "1 min 0 s" and never "60 s"
+    if (whole < 60) return t('secondsShort', { n: whole });
+    return t('minutesSeconds', { m: Math.floor(whole / 60), s: whole % 60 });
   }
+  /** True while an input method is composing. Safari sends the Enter that confirms a candidate after
+   *  the composition has ended (isComposing is false); its keyCode is still 229. */
+  const composing = ev => ev.isComposing || ev.keyCode === 229;
   function middle(text, max) {
     const chars = Array.from(text);
     if (chars.length <= max) return text;
@@ -5197,6 +5216,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
       decrypting: null, unlockError: null, unlockShake: false,
       run: null, runDone: null, saveTimer: 0, saving: Promise.resolve(), discarded: false,
       draft: { text: '', attachments: [], editID: null, before: null },
+      revision: 0, savedRevision: 0, // changes made, and the last one stored
       compactionError: null, compactionNotice: null,
     };
   }
@@ -5456,8 +5476,10 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
     const c = entry.conversation;
     if (!c || entry.discarded) return;
     if (entry.encrypted && !entry.keyInfo) return; // locked meanwhile: nothing to write with
+    const revision = entry.revision;
     try {
       await store.put(c, entry.encrypted ? { key: entry.keyInfo } : undefined);
+      entry.savedRevision = revision;
       syncRow(entry);
     } catch (e) {
       if (e && e.code === 'wouldDecrypt') { staleAfterEncrypt(entry, e); return; }
@@ -5479,6 +5501,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
   }
   function touch(entry) {
     entry.conversation.updatedAt = Ctx.isoNow();
+    entry.revision += 1;
   }
   function flushSaves() {
     for (const entry of entries) if (entry.saveTimer) saveNow(entry);
@@ -5687,6 +5710,9 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
     if (!entry.encrypted || !entry.conversation) return;
     if (entry.run) { entry.run.stopped = true; entry.run.controller.abort(); try { await entry.runDone; } catch (_) { /* finished */ } }
     await saveNow(entry);
+    if (!entry.conversation) return; // removed meanwhile
+    // The last changes are nowhere but here. (With nothing new, a store that fails does not stop Lock.)
+    if (entry.revision !== entry.savedRevision) { toast(t('notLocked')); return; }
     entry.decrypting = null;
     entry.unlockError = null;
     entry.unlockShake = false;
@@ -6131,6 +6157,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
     const wasStuck = view.stick;
     for (const url of entry.blobs) URL.revokeObjectURL(url);
     entry.blobs = [];
+    const opened = new Map([...view.rows].map(([id, row]) => [id, openParts(row)]));
     dropShapes(view.column);
     view.column.replaceChildren();
     view.rows = new Map();
@@ -6145,12 +6172,29 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
       let row;
       try { row = messageRow(entry, c, m, notes[i], i); } catch (_) { row = h('div', { class: 'msg' }, h('div', { class: 'row-failed', text: t('messageFailed') })); }
       view.column.append(row);
-      if (obj(m)) view.rows.set(str(m.id), row);
+      if (obj(m)) {
+        view.rows.set(str(m.id), row);
+        if (opened.has(str(m.id))) reopenParts(row, opened.get(str(m.id)));
+      }
       if (compactedThrough && obj(m) && str(m.id) === compactedThrough) view.column.append(compactionDivider(compaction));
     });
     view.column.append(view.sentinel);
     view.scroller.classList.toggle('no-messages', !messages.length);
     if (toEnd || wasStuck) { view.stick = true; scrollToEnd(view.scroller); } else view.scroller.scrollTop = keepTop;
+  }
+
+  /** What the user opened in a row (thinking, tool calls), by position, and which of it has the focus:
+   *  a row is rebuilt while its reply streams and when it ends, and must not close under the reader. */
+  const partsOf = row => [...row.querySelectorAll('[aria-expanded]')];
+  function openParts(row) {
+    const parts = partsOf(row);
+    return { open: parts.map(b => b.getAttribute('aria-expanded') === 'true'), focus: parts.indexOf(document.activeElement) };
+  }
+  function reopenParts(row, state) {
+    if (!state.open.includes(true) && state.focus < 0) return;
+    const parts = partsOf(row);
+    state.open.forEach((open, i) => { if (open && parts[i]) parts[i].click(); });
+    if (parts[state.focus]) parts[state.focus].focus({ preventScroll: true });
   }
 
   /** The streaming reply only: one row replaced, at most every 100 ms. */
@@ -6163,9 +6207,11 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
     if (index < 0 || !old || !old.isConnected) return;
     let fresh;
     try { fresh = messageRow(entry, c, c.messages[index], false, index); } catch (_) { return; }
+    const opened = openParts(old);
     dropShapes(old);
     old.replaceWith(fresh);
     view.rows.set(run.messageID, fresh);
+    reopenParts(fresh, opened);
     if (view.stick) view.scroller.scrollTop = view.scroller.scrollHeight;
   }
 
@@ -6213,7 +6259,8 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
       else updateHeader(entry);
     };
     on(input, 'keydown', ev => {
-      if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); finish(true); }
+      if (composing(ev)) return;
+      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
       else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
     });
     on(input, 'blur', () => finish(true));
@@ -6238,7 +6285,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
       updateStrip(entry);
     };
     on(input, 'change', commit);
-    on(input, 'keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); commit(); input.blur(); } });
+    on(input, 'keydown', ev => { if (ev.key === 'Enter' && !composing(ev)) { ev.preventDefault(); commit(); input.blur(); } });
     on(refresh, 'click', () => ensureModels(providerFor(entry.conversation.settings), true));
     return box;
   }
@@ -6260,7 +6307,9 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
   function refreshModelUI(provider) {
     for (const entry of entries) {
       if (!entry.view || !entry.conversation) continue;
-      if (providerFor(entry.conversation.settings) === provider) { updateModelField(entry); updateStrip(entry); }
+      // By id: saving Settings makes new objects for every server.
+      const current = providerFor(entry.conversation.settings);
+      if (current && current.id === provider.id) { updateModelField(entry); updateStrip(entry); }
     }
     ctxDialogUpdate();
   }
@@ -6282,7 +6331,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
     on(input, 'keydown', ev => {
       // Enter inside an IME composition confirms the candidate; it must not send.
       // On a touch screen Enter is a newline (there is no Shift); the Send button sends.
-      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229 && !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) {
+      if (ev.key === 'Enter' && !ev.shiftKey && !composing(ev) && !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) {
         ev.preventDefault();
         if (!isBusy(entry)) sendDraft(entry);
       } else if (ev.key === 'ArrowUp' && input.value === '' && !isBusy(entry) && !entry.draft.editID) {
@@ -6372,12 +6421,23 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
   const MAX_IMAGE_DIMENSION = 2048;
   const MAX_IMAGE_FILE_BYTES = 200000000;
   const MAX_PNG_BYTES = 4000000;
-  /** UTF-8, else GB18030 (a Chinese text file saved by an older editor); null when it is not text. */
-  function decodeText(bytes) {
-    const head = bytes.subarray(0, 8192);
-    for (let i = 0; i < head.length; i++) if (head[i] === 0) return null;
-    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch (_) { /* not UTF-8 */ }
-    try { return new TextDecoder('gb18030', { fatal: true }).decode(bytes); } catch (_) { return null; }
+  /** As the app decodes (AttachmentLoader.decode): UTF-16 with a byte order mark, UTF-8, else GB18030
+   *  (a Chinese text file saved by an older editor); null when it is not text. `wasCut`: a sample,
+   *  whose last character may be incomplete. */
+  function decodeText(bytes, wasCut) {
+    const strict = encoding => {
+      try { return new TextDecoder(encoding, { fatal: true }).decode(bytes, { stream: !!wasCut }); } catch (_) { return null; }
+    };
+    const mark = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : null;
+    if (mark) {
+      const text = strict(mark);
+      return text === null || text.includes('\0') ? null : text;
+    }
+    if (bytes.includes(0)) return null;
+    const utf8 = strict('utf-8');
+    if (utf8 !== null) return utf8;
+    const guess = strict('gb18030');
+    return guess === null || /[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(guess) ? null : guess;
   }
   const canvasBlob = (canvas, type, quality) => new Promise(resolve => canvas.toBlob(resolve, type, quality));
   async function loadImage(file) {
@@ -6417,7 +6477,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
       return { id: Ctx.newID(), kind: 'image', filename, mimeType: image.mimeType, data: image.data };
     }
     if (file.size > MAX_TEXT_BYTES) {
-      const sample = decodeText(new Uint8Array(await file.slice(0, 4096).arrayBuffer()));
+      const sample = decodeText(new Uint8Array(await file.slice(0, 4096).arrayBuffer()), true);
       throw new Error(sample === null ? 'unsupported' : 'tooLarge');
     }
     const text = decodeText(new Uint8Array(await file.arrayBuffer()));
@@ -6428,7 +6488,10 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
     if (isBusy(entry) || !entry.conversation) return;
     for (const file of Array.from(fileList || [])) {
       try {
-        entry.draft.attachments.push(await attachmentFrom(file));
+        const attachment = await attachmentFrom(file);
+        if (!entry.conversation) return; // locked or removed meanwhile
+        // Read after the wait: the draft may have been sent, and its list is that message's now.
+        entry.draft.attachments.push(attachment);
       } catch (e) {
         const name = middle(str(file.name) || t('attachmentDefault'), 50);
         toast(t('cantAttach', { name }), e && e.message === 'tooLarge' ? t('attachTooLarge') : t('attachUnsupported'));
@@ -6807,10 +6870,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
     const options = { model, maxTokens: Ctx.SUMMARY_MAX_TOKENS, disablesThinking: true, serverKind };
     if (refusedThinkingOff.has(key)) options.omitsThinkingOff = true;
     if (refusedStreamOptions.has(key)) options.omitStreamOptions = true;
-    // Room for the input of one request: the context, less the summary it writes, the earlier
-    // summary, the instruction and a margin.
-    const budget = limit ? Math.max(1024, limit.tokens - Ctx.SUMMARY_MAX_TOKENS - 1024 - Ctx.estimateTokens(summary || '') - Ctx.estimateTokens(Ctx.INSTRUCTION)) : null;
-    const pieces = budget === null ? [covered] : Ctx.chunks(covered, budget);
+    const pieces = Ctx.pieces(covered, summary, limit ? limit.tokens : null);
     try {
       for (const piece of pieces) {
         const acc = new Chat.StreamAccumulator();
@@ -7776,7 +7836,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
     };
     on(cancel, 'click', () => askDialog.close());
     on(ok, 'click', go);
-    inputs.forEach(input => on(input, 'keydown', ev => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); go(); } }));
+    inputs.forEach(input => on(input, 'keydown', ev => { if (ev.key === 'Enter' && !composing(ev)) { ev.preventDefault(); go(); } }));
     askDialog.replaceChildren(h('div', { class: 'sheet ask-sheet' },
       h('h2', { class: 'lettered', text: title }),
       message ? h('p', { class: 'ask-message', text: message }) : null,
@@ -8091,7 +8151,7 @@ if (typeof globalThis !== 'undefined') globalThis.ParleyStore = ParleyStore;
 
   on(document, 'keydown', ev => {
     if (ev.defaultPrevented) return;
-    if (ev.key === 'Escape' && !ev.isComposing) {
+    if (ev.key === 'Escape' && !composing(ev)) {
       if (document.querySelector('dialog[open]') || menuEl) return;
       if (narrow.matches && app.classList.contains('wall-open')) { closeOverlayWall(); return; }
       const entry = entryOf(selectedKey);

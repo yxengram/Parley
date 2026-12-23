@@ -1268,13 +1268,7 @@ extension ConversationSession {
         if !thinkingOffFields.isEmpty, thinkingOffRejected?(provider, model, thinkingOffFields) == true {
             options.omitsThinkingOff = true
         }
-        // Room for the input of one request: the context, less the summary it writes, the
-        // earlier summary, the instruction and a margin.
-        let budget = limit.map {
-            max(1024, $0.tokens - Compaction.summaryMaxTokens - 1024
-                - ContextBudget.estimateTokens(summary ?? "") - ContextBudget.estimateTokens(Compaction.instruction))
-        }
-        let pieces = budget.map { Compaction.chunks(covered, budgetTokens: $0) } ?? [covered]
+        let pieces = Compaction.pieces(covered, previousSummary: summary, limitTokens: limit?.tokens)
         do {
             for piece in pieces {
                 var accumulator = StreamAccumulator()

@@ -101,6 +101,7 @@ const ParleyCore = (() => {
         throw new ReaderError('corrupt', 'invalid conversation data');
       }
     }
+    if (!isObject(c.settings)) c.settings = {}; // everything after this reads its fields
     return c;
   }
 
