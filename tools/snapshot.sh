@@ -132,10 +132,8 @@ done
 curl -fsS "http://127.0.0.1:$STRATA_PORT/v1/models" >/dev/null || { echo "Strata mock did not start" >&2; exit 1; }
 
 echo "==> Running snapshot harness (exits on its own; hard limit 600 s)"
-NO_GLASS=""
-[[ -n "${PARLEY_SNAPSHOT_SDK:-}" ]] && NO_GLASS=1
 PARLEY_SNAPSHOT_DIR="$OUT" PARLEY_SNAPSHOT_MOCK_URL="http://127.0.0.1:$PORT/v1" PARLEY_SNAPSHOT_STRATA_URL="http://127.0.0.1:$STRATA_PORT/v1" \
-    PARLEY_SNAPSHOT_MCP_COMMAND="$ROOT/tools/mock_mcp_server.py" PARLEY_SNAPSHOT_NO_GLASS="$NO_GLASS" \
+    PARLEY_SNAPSHOT_MCP_COMMAND="$ROOT/tools/mock_mcp_server.py" \
     PARLEY_SNAPSHOT_MISSING_STRINGS=1 "$BIN" "${LANG_ARGS[@]}" 2>"$WORK/stderr.txt" &
 APP_PID=$!
 STATUS=0

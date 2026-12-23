@@ -51,7 +51,6 @@ final class BuiltInBrowseProxy: @unchecked Sendable {
     /// With a value, only this host and port may be reached: the approved site.
     private let onlySite: (host: String, port: UInt16)?
     private var overBudget = false
-    private var allowedHosts: [String] = []
 
     /// The app's floor is `.remote`. Tests on loopback lower it, and lower the byte limit.
     /// `onlySite` is the approved site's host and port when other sites are not allowed. That is

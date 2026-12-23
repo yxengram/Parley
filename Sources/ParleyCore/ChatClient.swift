@@ -69,7 +69,6 @@ public final class ChatClient: @unchecked Sendable {
     private let chatURL: URL
     let modelsURL: URL
 
-    private static let maxErrorBodyChars = 2000
     /// How much of an error response is read (HTML error pages carry several KB of inline CSS).
     static let maxErrorBodyBytes = 64 * 1024
 
@@ -497,11 +496,6 @@ public final class ChatClient: @unchecked Sendable {
         if let apiKey, !apiKey.isEmpty {
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
-    }
-
-    static func truncatedBody(_ data: Data) -> String {
-        let text = String(decoding: data, as: UTF8.self)
-        return text.count > maxErrorBodyChars ? String(text.prefix(maxErrorBodyChars)) : text
     }
 
     // MARK: Request body

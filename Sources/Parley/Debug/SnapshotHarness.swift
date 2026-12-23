@@ -97,12 +97,6 @@ enum SnapshotHarness {
         exit(0)
     }
 
-    /// Set by tools/snapshot.sh in its legacy-SDK mode (PARLEY_SNAPSHOT_SDK): views that use
-    /// Liquid Glass show their pre-macOS 26 fallback, which cacheDisplay can render.
-    nonisolated static let disablesGlass: Bool = {
-        !(ProcessInfo.processInfo.environment["PARLEY_SNAPSHOT_NO_GLASS"] ?? "").isEmpty
-    }()
-
     nonisolated static let mockURL: String? = {
         let value = ProcessInfo.processInfo.environment["PARLEY_SNAPSHOT_MOCK_URL"] ?? ""
         return value.isEmpty ? nil : value

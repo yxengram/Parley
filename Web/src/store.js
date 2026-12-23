@@ -33,12 +33,6 @@ const ParleyStore = (() => {
 
   // ---- Backends: the same four calls over IndexedDB or a Map ----
 
-  function requestResult(request) {
-    return new Promise((resolve, reject) => {
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error('IndexedDB request failed'));
-    });
-  }
 
   function wouldDecryptError() {
     const e = new Error('An encrypted conversation with this id exists; pass overwriteEncrypted to replace it');

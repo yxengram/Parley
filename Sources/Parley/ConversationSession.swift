@@ -1209,11 +1209,6 @@ final class ConversationSession: Identifiable {
         conversation.messages.lastIndex { $0.role == .user }
     }
 
-    /// True when the conversation ends with a user message that has no reply yet.
-    var awaitsReply: Bool {
-        !isBusy && conversation.messages.last?.role == .user
-    }
-
     /// Drops an assistant message (and later ones) and asks again.
     func regenerate(messageAt index: Int, settings: AppSettings) {
         guard !isBusy, conversation.messages.indices.contains(index) else { return }
